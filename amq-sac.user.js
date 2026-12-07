@@ -329,7 +329,7 @@
 
     const ALT_CHAR_MAP = {
         'α': 'alpha', 'β': 'beta', 'γ': 'gamma', 'δ': 'delta', 'ε': 'epsilon',
-        'ζ': 'zeta', 'η': 'n', 'θ': 'theta', 'λ': 'lambda', 'μ': 'mu',
+        'ζ': 'zeta', 'η': 'n', 'θ': 'theta', 'λ': 'lambda', 'μ': 'myu',
         'π': 'pi', 'σ': 'sigma', 'υ': 'y', 'φ': 'ph', 'χ': 'ch',
         'ψ': 'psi', 'ω': 'omega', 'ß': 'b'
     };
@@ -1333,13 +1333,16 @@
                 box-sizing: border-box;
                 display: block;
             }
-            .sac-box-input::placeholder { color: #777; }
+            .sac-box-input::placeholder {
+                color: var(--sac-ph-color, #777);
+                opacity: var(--sac-ph-opacity, 1);
+            }
             .sac-box-input:focus {
                 box-shadow: inset 0 0 0 1px #d9d9d9;
             }
             .sac-box-input:disabled {
                 cursor: default;
-                opacity: 0.65;
+                opacity: 1;
             }
 
             .sac-dropdown {
@@ -1639,8 +1642,11 @@
         const iRect = nativeInput.getBoundingClientRect();
         const cCS = W.getComputedStyle(nativeContainer);
         const iCS = W.getComputedStyle(nativeInput);
+        const pCS = W.getComputedStyle(nativeInput, '::placeholder');
 
         ui.stack.style.fontFamily = iCS.fontFamily;
+        if (pCS.color) ui.stack.style.setProperty('--sac-ph-color', pCS.color);
+        if (pCS.opacity) ui.stack.style.setProperty('--sac-ph-opacity', pCS.opacity);
 
         const canMeasureInsets = cRect.width > 100 && iRect.width > 50 && iRect.height > 15;
         const padRight = canMeasureInsets ? Math.max(0, cRect.right - iRect.right) : null;
@@ -1664,6 +1670,10 @@
             inp.style.fontSize = iCS.fontSize;
             inp.style.fontWeight = iCS.fontWeight;
             inp.style.letterSpacing = iCS.letterSpacing;
+            inp.style.lineHeight = iCS.lineHeight;
+            inp.style.paddingTop = iCS.paddingTop;
+            inp.style.paddingBottom = iCS.paddingBottom;
+            inp.style.textShadow = iCS.textShadow;
             inp.style.borderRadius = iCS.borderRadius;
             if (iCS.backgroundColor && iCS.backgroundColor !== 'rgba(0, 0, 0, 0)') {
                 inp.style.backgroundColor = iCS.backgroundColor;
