@@ -1,11 +1,39 @@
-# [catbox-paste.user.js](https://github.com/hyther1111/gm_scripts/raw/refs/heads/main/catbox-paste.user.js)
-Allows user to directly copy & paste and upload to catbox/litterbox
+# gm_scripts
 
-# [emq-chat-fix.user.js](https://github.com/hyther1111/gm_scripts/raw/refs/heads/main/emq-chat-fix.user.js)
-Fix emq chat being jumped to bottom randomly
+A collection of custom userscripts. Click any script name below to install it directly (requires [Tampermonkey](https://www.tampermonkey.net/), [Violentmonkey](https://violentmonkey.github.io/), or [Greasemonkey](https://www.greasespot.net/)).
 
-# [emq-exit-textbox.user.js](https://github.com/hyther1111/gm_scripts/raw/refs/heads/main/emq-exit-textbox.user.js)
-Exit textbox with key `
+---
 
-# [emq-disable-hotkeys.user.js](https://github.com/hyther1111/gm_scripts/raw/refs/heads/main/emq-disable-hotkeys.user.js)
-Disable pause/skip hotkeys
+## AMQ
+
+### [amq-anime-list-song-stats.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-anime-list-song-stats.user.js)
+Adds a **Calculate stats** button under **Settings > Anime List** to view your list's total songs, OP/ED/Insert breakdown, unique anime and artist counts, average guess rate, and difficulty tier distribution (Beginner through Expert).
+
+### [amq-emotes.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-emotes.user.js)
+Adds custom emote support and quality-of-life enhancements for AMQ chat.
+
+### [amq-sac-mode.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-sac-mode.user.js)
+Adds a native-styled Song, Artist, and Composer (SAC) mode with in-page settings, AnisongDB integration, and Co-op teammate answer sharing—including silent sync to avoid cluttering game chat.
+
+### [amq-spaceless-autocomplete.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-spaceless-autocomplete.user.js)
+Enables space-free, continuous-letter matching in the answer autocomplete dropdown so you can search and select anime titles without typing spaces.
+
+---
+
+## EMQ
+
+### [emq-chat-fix.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/emq-chat-fix.user.js)
+Prevents EMQ chat from randomly jumping back to the bottom while scrolling.
+
+### [emq-disable-hotkeys.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/emq-disable-hotkeys.user.js)
+Disables the default pause and skip keyboard shortcuts.
+
+### [emq-exit-textbox.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/emq-exit-textbox.user.js)
+Lets you unfocus and exit the active text box by pressing the backtick key (`` ` ``).
+
+---
+
+## Catbox
+
+### [catbox-paste.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/catbox-paste.user.js)
+Allows you to upload images or files directly to Catbox and Litterbox by pasting from your clipboard.
