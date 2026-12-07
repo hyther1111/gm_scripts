@@ -6,6 +6,8 @@
 // @author       Hyther
 // @match        https://animemusicquiz.com/*
 // @match        https://*.animemusicquiz.com/*
+// @downloadURL  https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-sac-mode.user.js
+// @updateURL    https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-sac-mode.user.js
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
