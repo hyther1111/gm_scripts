@@ -9,7 +9,7 @@ A collection of custom userscripts. Click any script name below to install it di
 ### [amq-anime-list-song-stats.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-anime-list-song-stats.user.js)
 Adds a **Calculate stats** button under **Settings > Anime List** to view your list's total songs, OP/ED/Insert breakdown, unique anime and artist counts, average guess rate, and difficulty tier distribution (Beginner through Expert).
 
-### [amq-emotes.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-emotes.user.js)
+### [amq-emotes.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-emotes.user.js) by [wix](https://github.com/wixicle727)
 Adds custom emote support and quality-of-life enhancements for AMQ chat.
 
 ### [amq-sac-mode.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-sac-mode.user.js)
