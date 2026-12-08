@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AMQ Song / Artist / Composer Mode (Silent Sync + Panel)
 // @namespace    https://animemusicquiz.com/
-// @version      1.0.0
-// @description  Zero-lag, native-styled Song, Artist, and togglable Composer mode for AMQ with spectator lock, persistent band-member & AKA alias cache, Coop team sharing (script users only), romaji/Greek matching, and an in-page settings modal.
+// @version      1.0.3
+// @description  Zero-lag, native-styled Song, Artist, and togglable Composer mode for AMQ with spectator lock, instant AMQ group-member & AKA alias grading, Coop team sharing (script users only), romaji/Greek matching, and an in-page settings modal.
 // @author       Hyther
 // @match        https://animemusicquiz.com/*
 // @match        https://*.animemusicquiz.com/*
@@ -44,6 +44,7 @@
     const ALIAS_DB_NAME = 'amq_sac_aliases_v1';
     const ALIAS_DB_STORE = 'songs';
     const GROUP_DB_STORE = 'groups';
+    const PERSON_ALIAS_DB_STORE = 'aliases';
     const LEGACY_SIG = 'sa-';
     const DROPDOWN_LIMIT = 30;
     const MAX_ANSWER_LEN = 140;
@@ -79,13 +80,17 @@
         playerAnswers: new Map(),        // playerName -> { sv, av, cv, hasComposer }
         avatarBoxes: new Map(),          // playerName -> { inner, nativeBox, boxes }
         artistById: new Map(),           // artistId -> name
+        artistAliasesById: new Map(),    // artistId -> Set<aliasName>
         groupById: new Map(),            // groupId -> name
-        groupMembersById: new Map(),     // groupId -> Set<memberName>
+        groupAliasesById: new Map(),     // groupId -> Set<aliasName>
+        aliasesByName: new Map(),        // compact(name) -> Set<aliasName>
+        groupMembersById: new Map(),     // groupId -> Set<memberName> (single-lineup groups only)
+        groupLineUpsById: new Map(),     // "groupId:lineUpId" -> Set<memberName> (exact lineup)
         groupSubgroupsById: new Map(),   // groupId -> Set<childGroupId>
-        groupMembersByName: new Map(),   // compact(groupName) -> Set<memberName> (from libraryMasterList)
-        persistedGroupMembers: new Map(),// compact(groupName) -> Set<memberName> (from IndexedDB / AnisongDB)
+        groupMembersByName: new Map(),   // compact(groupName) -> Set<memberName> (single-lineup groups only)
         songAliasCache: new Map(),       // songKey -> { a: [], am: [], c: [], cm: [] }
         aliasPending: new Set(),         // songKeys currently being fetched
+        prefetchedGuesses: new Set(),    // compact(guess) already prefetched from AnisongDB
         lists: { songs: [], artists: [], composers: [] },
         sets: { songs: new Set(), artists: new Set(), composers: new Set() }
     };
@@ -325,6 +330,7 @@
         'φ': 'f', 'χ': 'x', 'ψ': 'ps', 'ω': 'o',
         'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ø': 'o', 'ł': 'l', 'đ': 'd', 'ð': 'd',
         'þ': 'th', 'ı': 'i', '×': 'x', '∞': 'infinity',
+        '∀': 'a', '∃': 'e', '†': 't',
         'а': 'a', 'в': 'b', 'е': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o',
         'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j'
     };
@@ -387,7 +393,21 @@
         return normStr.replace(/\s+/g, '');
     }
 
+    function rawCompactText(str) {
+        if (!str) return '';
+        return str.toLowerCase().normalize('NFKC').replace(/\s+/g, '');
+    }
+
+    function symbolCompactText(str) {
+        if (!str) return '';
+        const rc = rawCompactText(str);
+        const stripped = rc.replace(/[•·・.,\-_]/g, '');
+        return stripped || rc;
+    }
+
     function makeIndexEntry(raw) {
+        const rawCompact = rawCompactText(raw);
+        const symbolCompact = symbolCompactText(raw);
         const norm = normalizeText(raw, false);
         const compact = compactText(norm);
         const words = norm ? norm.split(' ') : [];
@@ -408,7 +428,7 @@
             if (alt && alt !== compact) altCompact = alt;
         }
 
-        return { raw, norm, compact, revCompact, romajiCompact, romajiRevCompact, altCompact };
+        return { raw, rawCompact, symbolCompact, norm, compact, revCompact, romajiCompact, romajiRevCompact, altCompact };
     }
 
     function addEntry(type, raw) {
@@ -417,6 +437,58 @@
         if (!trimmed || state.sets[type].has(trimmed)) return;
         state.sets[type].add(trimmed);
         state.lists[type].push(makeIndexEntry(trimmed));
+    }
+
+    function addAliasSet(map, idKey, names) {
+        if (!idKey || !names || names.length === 0) return;
+        const key = String(idKey);
+        if (!map.has(key)) map.set(key, new Set());
+        const target = map.get(key);
+        for (let i = 0; i < names.length; i++) {
+            const n = names[i];
+            if (typeof n === 'string' && n.trim()) target.add(n.trim());
+        }
+    }
+
+    function linkAliasNames(names, persistToDB = false) {
+        const clean = [];
+        for (let i = 0; i < names.length; i++) {
+            const n = names[i];
+            if (typeof n === 'string' && n.trim()) clean.push(n.trim());
+        }
+        if (clean.length < 2) return;
+        for (let i = 0; i < clean.length; i++) {
+            const key = compactText(normalizeText(clean[i], false));
+            if (!key) continue;
+            if (!state.aliasesByName.has(key)) state.aliasesByName.set(key, new Set());
+            const target = state.aliasesByName.get(key);
+            let changed = false;
+            for (let j = 0; j < clean.length; j++) {
+                if (!target.has(clean[j])) {
+                    target.add(clean[j]);
+                    changed = true;
+                }
+            }
+            if (persistToDB && changed) persistPersonAliases(key, Array.from(target));
+        }
+    }
+
+    function extractEntityNames(obj) {
+        const out = [];
+        if (!obj || typeof obj !== 'object') return out;
+        if (typeof obj.name === 'string' && obj.name.trim()) out.push(obj.name.trim());
+        for (const field of ['names', 'otherNames', 'aliases']) {
+            if (Array.isArray(obj[field])) {
+                for (let i = 0; i < obj[field].length; i++) {
+                    const v = obj[field][i];
+                    if (typeof v === 'string' && v.trim()) out.push(v.trim());
+                    else if (v && typeof v === 'object' && typeof v.name === 'string' && v.name.trim()) {
+                        out.push(v.name.trim());
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     function addMemberToGroup(gid, memberName) {
@@ -449,29 +521,54 @@
                 if (state.groupById.has(idStr)) addSubgroupToGroup(gid, idStr);
             } else if (state.artistById.has(idStr)) {
                 addMemberToGroup(gid, state.artistById.get(idStr));
+                const aliases = state.artistAliasesById.get(idStr);
+                if (aliases) aliases.forEach(a => addMemberToGroup(gid, a));
             }
             return;
         }
         if (typeof val === 'object') {
-            if (typeof val.name === 'string') addMemberToGroup(gid, val.name);
-            if (val.artistId != null && state.artistById.has(String(val.artistId))) {
-                addMemberToGroup(gid, state.artistById.get(String(val.artistId)));
+            let matchedKnownKey = false;
+            if (typeof val.name === 'string') {
+                addMemberToGroup(gid, val.name);
+                matchedKnownKey = true;
             }
-            if (val.groupId != null && state.groupById.has(String(val.groupId))) {
-                addSubgroupToGroup(gid, val.groupId);
+            if (val.artistId != null) {
+                const aid = String(val.artistId);
+                if (state.artistById.has(aid)) addMemberToGroup(gid, state.artistById.get(aid));
+                const aliases = state.artistAliasesById.get(aid);
+                if (aliases) aliases.forEach(a => addMemberToGroup(gid, a));
+                matchedKnownKey = true;
+            }
+            if (val.groupId != null) {
+                if (state.groupById.has(String(val.groupId))) addSubgroupToGroup(gid, val.groupId);
+                matchedKnownKey = true;
             }
             if (val.id != null) {
                 const idStr = String(val.id);
                 if (isGroupHint && state.groupById.has(idStr)) addSubgroupToGroup(gid, idStr);
-                else if (!isGroupHint && state.artistById.has(idStr)) addMemberToGroup(gid, state.artistById.get(idStr));
+                else if (!isGroupHint && state.artistById.has(idStr)) {
+                    addMemberToGroup(gid, state.artistById.get(idStr));
+                    const aliases = state.artistAliasesById.get(idStr);
+                    if (aliases) aliases.forEach(a => addMemberToGroup(gid, a));
+                }
+                matchedKnownKey = true;
             }
-            if (val.artists) collectGroupRefs(gid, val.artists, false);
-            if (val.artistIds) collectGroupRefs(gid, val.artistIds, false);
-            if (val.members) collectGroupRefs(gid, val.members, false);
-            if (val.lineUps) collectGroupRefs(gid, val.lineUps, false);
-            if (val.lineups) collectGroupRefs(gid, val.lineups, false);
-            if (val.groups) collectGroupRefs(gid, val.groups, true);
-            if (val.groupIds) collectGroupRefs(gid, val.groupIds, true);
+            if (val.artists) { collectGroupRefs(gid, val.artists, false); matchedKnownKey = true; }
+            if (val.artistIds) { collectGroupRefs(gid, val.artistIds, false); matchedKnownKey = true; }
+            if (val.members) { collectGroupRefs(gid, val.members, false); matchedKnownKey = true; }
+            if (val.lineUps) { collectGroupRefs(gid, val.lineUps, false); matchedKnownKey = true; }
+            if (val.lineups) { collectGroupRefs(gid, val.lineups, false); matchedKnownKey = true; }
+            if (val.lineUp) { collectGroupRefs(gid, val.lineUp, false); matchedKnownKey = true; }
+            if (val.groups) { collectGroupRefs(gid, val.groups, true); matchedKnownKey = true; }
+            if (val.groupIds) { collectGroupRefs(gid, val.groupIds, true); matchedKnownKey = true; }
+
+            // Handle object-keyed maps such as AMQ's lineUps: { "123": [artistId1, artistId2] }
+            if (!matchedKnownKey) {
+                const values = Object.values(val);
+                for (let i = 0; i < values.length; i++) {
+                    collectGroupRefs(gid, values[i], isGroupHint);
+                }
+            }
         }
     }
 
@@ -489,10 +586,168 @@
             subs.forEach(subId => {
                 const subName = state.groupById.get(subId);
                 if (subName) out.push(subName);
+                const subAliases = state.groupAliasesById.get(subId);
+                if (subAliases) subAliases.forEach(a => out.push(a));
                 getExpandedGroupMembers(subId, visited).forEach(n => out.push(n));
             });
         }
         return out;
+    }
+
+    function addMemberToSet(targetSet, val, isGroupHint) {
+        if (val == null) return;
+        if (Array.isArray(val)) {
+            for (let i = 0; i < val.length; i++) addMemberToSet(targetSet, val[i], isGroupHint);
+            return;
+        }
+        if (typeof val === 'number' || typeof val === 'string') {
+            const idStr = String(val);
+            if (isGroupHint) {
+                if (state.groupById.has(idStr)) {
+                    targetSet.add(state.groupById.get(idStr));
+                    getExpandedGroupMembers(idStr).forEach(m => targetSet.add(m));
+                }
+            } else if (state.artistById.has(idStr)) {
+                targetSet.add(state.artistById.get(idStr));
+                const aliases = state.artistAliasesById.get(idStr);
+                if (aliases) aliases.forEach(a => targetSet.add(a));
+            }
+            return;
+        }
+        if (typeof val === 'object') {
+            let matched = false;
+            if (typeof val.name === 'string' && val.name.trim()) {
+                targetSet.add(val.name.trim());
+                matched = true;
+            }
+            if (val.artistId != null) {
+                const aid = String(val.artistId);
+                if (state.artistById.has(aid)) targetSet.add(state.artistById.get(aid));
+                const aliases = state.artistAliasesById.get(aid);
+                if (aliases) aliases.forEach(a => targetSet.add(a));
+                matched = true;
+            }
+            if (val.groupId != null) {
+                const gid = String(val.groupId);
+                if (state.groupById.has(gid)) targetSet.add(state.groupById.get(gid));
+                getExpandedGroupMembers(gid).forEach(m => targetSet.add(m));
+                matched = true;
+            }
+            if (val.id != null) {
+                const idStr = String(val.id);
+                if (isGroupHint && state.groupById.has(idStr)) {
+                    targetSet.add(state.groupById.get(idStr));
+                    getExpandedGroupMembers(idStr).forEach(m => targetSet.add(m));
+                } else if (!isGroupHint && state.artistById.has(idStr)) {
+                    targetSet.add(state.artistById.get(idStr));
+                    const aliases = state.artistAliasesById.get(idStr);
+                    if (aliases) aliases.forEach(a => targetSet.add(a));
+                }
+                matched = true;
+            }
+            if (val.artists) { addMemberToSet(targetSet, val.artists, false); matched = true; }
+            if (val.artistIds) { addMemberToSet(targetSet, val.artistIds, false); matched = true; }
+            if (val.members) { addMemberToSet(targetSet, val.members, false); matched = true; }
+            if (val.groups) { addMemberToSet(targetSet, val.groups, true); matched = true; }
+            if (val.groupIds) { addMemberToSet(targetSet, val.groupIds, true); matched = true; }
+            if (!matched) {
+                const values = Object.values(val);
+                for (let i = 0; i < values.length; i++) addMemberToSet(targetSet, values[i], isGroupHint);
+            }
+        }
+    }
+
+    function ingestArtistAndGroupMaps(artistMap, groupMap, persistToDB = false) {
+        if (artistMap && typeof artistMap === 'object') {
+            for (const k of Object.keys(artistMap)) {
+                const a = artistMap[k];
+                if (!a || typeof a !== 'object') continue;
+                const names = extractEntityNames(a);
+                if (names.length > 0) {
+                    state.artistById.set(String(k), names[0]);
+                    addAliasSet(state.artistAliasesById, k, names);
+                    linkAliasNames(names, persistToDB);
+                }
+            }
+        }
+
+        if (groupMap && typeof groupMap === 'object') {
+            for (const k of Object.keys(groupMap)) {
+                const g = groupMap[k];
+                if (!g || typeof g !== 'object') continue;
+                const names = extractEntityNames(g);
+                if (names.length > 0) {
+                    state.groupById.set(String(k), names[0]);
+                    addAliasSet(state.groupAliasesById, k, names);
+                    linkAliasNames(names, persistToDB);
+                }
+            }
+        }
+
+        if (groupMap && typeof groupMap === 'object') {
+            const multiLineUpGroups = new Set();
+
+            for (const k of Object.keys(groupMap)) {
+                const g = groupMap[k];
+                if (!g || typeof g !== 'object') continue;
+
+                const lineUpsObj = g.lineUps || g.lineups;
+                const lineUpKeys = (lineUpsObj && typeof lineUpsObj === 'object') ? Object.keys(lineUpsObj) : [];
+
+                if (lineUpKeys.length > 1) {
+                    // Store each lineup separately so past/future lineups never bleed into each other
+                    multiLineUpGroups.add(String(k));
+                    for (let i = 0; i < lineUpKeys.length; i++) {
+                        const lKey = lineUpKeys[i];
+                        const lVal = lineUpsObj[lKey];
+                        const lId = (lVal && typeof lVal === 'object' && lVal.lineUpId != null) ? String(lVal.lineUpId) : String(lKey);
+                        const mapKey = `${k}:${lId}`;
+                        if (!state.groupLineUpsById.has(mapKey)) state.groupLineUpsById.set(mapKey, new Set());
+                        addMemberToSet(state.groupLineUpsById.get(mapKey), lVal, false);
+                    }
+                    continue;
+                }
+
+                if (lineUpKeys.length === 1) {
+                    const lKey = lineUpKeys[0];
+                    const lVal = lineUpsObj[lKey];
+                    const lId = (lVal && typeof lVal === 'object' && lVal.lineUpId != null) ? String(lVal.lineUpId) : String(lKey);
+                    const mapKey = `${k}:${lId}`;
+                    if (!state.groupLineUpsById.has(mapKey)) state.groupLineUpsById.set(mapKey, new Set());
+                    addMemberToSet(state.groupLineUpsById.get(mapKey), lVal, false);
+                }
+
+                collectGroupRefs(k, g.artists, false);
+                collectGroupRefs(k, g.artistIds, false);
+                collectGroupRefs(k, g.members, false);
+                collectGroupRefs(k, g.lineUps, false);
+                collectGroupRefs(k, g.lineups, false);
+                collectGroupRefs(k, g.lineUp, false);
+                collectGroupRefs(k, g.groups, true);
+                collectGroupRefs(k, g.groupIds, true);
+            }
+
+            // Only attach groupMembersByName for single-lineup groups (never merge multi-lineup groups)
+            for (const k of Object.keys(groupMap)) {
+                if (multiLineUpGroups.has(String(k))) continue;
+                const g = groupMap[k];
+                const groupNames = extractEntityNames(g);
+                const primary = state.groupById.get(String(k));
+                if (primary && !groupNames.includes(primary)) groupNames.push(primary);
+                if (groupNames.length === 0) continue;
+
+                const members = getExpandedGroupMembers(k);
+                if (members.length === 0) continue;
+
+                for (let gn = 0; gn < groupNames.length; gn++) {
+                    const key = compactText(normalizeText(groupNames[gn], false));
+                    if (!key) continue;
+                    if (!state.groupMembersByName.has(key)) state.groupMembersByName.set(key, new Set());
+                    const target = state.groupMembersByName.get(key);
+                    for (let i = 0; i < members.length; i++) target.add(members[i]);
+                }
+            }
+        }
     }
 
     async function loadMasterList() {
@@ -509,12 +764,6 @@
             const artistSet = new Set();
             const composerSet = new Set();
 
-            state.artistById.clear();
-            state.groupById.clear();
-            state.groupMembersById.clear();
-            state.groupSubgroupsById.clear();
-            state.groupMembersByName.clear();
-
             if (data.songMap) {
                 for (const k in data.songMap) {
                     const name = data.songMap[k]?.name;
@@ -526,7 +775,6 @@
                     const name = data.artistMap[k]?.name;
                     if (name) {
                         const t = name.trim();
-                        state.artistById.set(String(k), t);
                         artistSet.add(t);
                         composerSet.add(t);
                     }
@@ -537,7 +785,6 @@
                     const name = data.groupMap[k]?.name;
                     if (name) {
                         const t = name.trim();
-                        state.groupById.set(String(k), t);
                         artistSet.add(t);
                         composerSet.add(t);
                     }
@@ -550,47 +797,7 @@
                 }
             }
 
-            if (data.artistMap) {
-                for (const k in data.artistMap) {
-                    const a = data.artistMap[k];
-                    const name = a?.name?.trim();
-                    if (!name) continue;
-                    const groupRefs = a.groups || a.groupIds;
-                    if (Array.isArray(groupRefs)) {
-                        for (let i = 0; i < groupRefs.length; i++) {
-                            const ref = groupRefs[i];
-                            const gid = (ref && typeof ref === 'object') ? (ref.groupId ?? ref.id) : ref;
-                            if (gid != null) addMemberToGroup(gid, name);
-                        }
-                    }
-                }
-            }
-
-            if (data.groupMap) {
-                for (const k in data.groupMap) {
-                    const g = data.groupMap[k];
-                    if (!g || typeof g !== 'object') continue;
-                    collectGroupRefs(k, g.artists, false);
-                    collectGroupRefs(k, g.artistIds, false);
-                    collectGroupRefs(k, g.members, false);
-                    collectGroupRefs(k, g.lineUps, false);
-                    collectGroupRefs(k, g.lineups, false);
-                    collectGroupRefs(k, g.groups, true);
-                    collectGroupRefs(k, g.groupIds, true);
-                }
-
-                for (const k in data.groupMap) {
-                    const gName = state.groupById.get(String(k));
-                    if (!gName) continue;
-                    const members = getExpandedGroupMembers(k);
-                    if (members.length === 0) continue;
-                    const key = compactText(normalizeText(gName, false));
-                    if (!key) continue;
-                    if (!state.groupMembersByName.has(key)) state.groupMembersByName.set(key, new Set());
-                    const target = state.groupMembersByName.get(key);
-                    for (let i = 0; i < members.length; i++) target.add(members[i]);
-                }
-            }
+            ingestArtistAndGroupMaps(data.artistMap, data.groupMap, false);
 
             const buildList = (set, key) => {
                 const arr = Array.from(set).sort((a, b) => a.length - b.length || a.localeCompare(b));
@@ -622,7 +829,7 @@
         if (aliasDBPromise) return aliasDBPromise;
         aliasDBPromise = new Promise((resolve, reject) => {
             try {
-                const req = indexedDB.open(ALIAS_DB_NAME, 2);
+                const req = indexedDB.open(ALIAS_DB_NAME, 3);
                 req.onupgradeneeded = () => {
                     const db = req.result;
                     if (!db.objectStoreNames.contains(ALIAS_DB_STORE)) {
@@ -630,6 +837,9 @@
                     }
                     if (!db.objectStoreNames.contains(GROUP_DB_STORE)) {
                         db.createObjectStore(GROUP_DB_STORE);
+                    }
+                    if (!db.objectStoreNames.contains(PERSON_ALIAS_DB_STORE)) {
+                        db.createObjectStore(PERSON_ALIAS_DB_STORE);
                     }
                 };
                 req.onsuccess = () => resolve(req.result);
@@ -644,7 +854,9 @@
     async function loadAliasCache() {
         try {
             const db = await openAliasDB();
-            const tx = db.transaction([ALIAS_DB_STORE, GROUP_DB_STORE], 'readonly');
+            const stores = [ALIAS_DB_STORE];
+            if (db.objectStoreNames.contains(PERSON_ALIAS_DB_STORE)) stores.push(PERSON_ALIAS_DB_STORE);
+            const tx = db.transaction(stores, 'readonly');
 
             const songReq = tx.objectStore(ALIAS_DB_STORE).openCursor();
             songReq.onsuccess = () => {
@@ -656,22 +868,24 @@
                 cursor.continue();
             };
 
-            const groupReq = tx.objectStore(GROUP_DB_STORE).openCursor();
-            groupReq.onsuccess = () => {
-                const cursor = groupReq.result;
-                if (!cursor) return;
-                if (cursor.key && Array.isArray(cursor.value)) {
-                    const gKey = String(cursor.key);
-                    if (!state.persistedGroupMembers.has(gKey)) {
-                        state.persistedGroupMembers.set(gKey, new Set());
+            if (db.objectStoreNames.contains(PERSON_ALIAS_DB_STORE)) {
+                const aliasReq = tx.objectStore(PERSON_ALIAS_DB_STORE).openCursor();
+                aliasReq.onsuccess = () => {
+                    const cursor = aliasReq.result;
+                    if (!cursor) return;
+                    if (cursor.key && Array.isArray(cursor.value)) {
+                        const aKey = String(cursor.key);
+                        if (!state.aliasesByName.has(aKey)) {
+                            state.aliasesByName.set(aKey, new Set());
+                        }
+                        const target = state.aliasesByName.get(aKey);
+                        for (let i = 0; i < cursor.value.length; i++) {
+                            if (typeof cursor.value[i] === 'string') target.add(cursor.value[i]);
+                        }
                     }
-                    const target = state.persistedGroupMembers.get(gKey);
-                    for (let i = 0; i < cursor.value.length; i++) {
-                        if (typeof cursor.value[i] === 'string') target.add(cursor.value[i]);
-                    }
-                }
-                cursor.continue();
-            };
+                    cursor.continue();
+                };
+            }
         } catch (_) {}
     }
 
@@ -691,13 +905,147 @@
         } catch (_) {}
     }
 
+    async function persistPersonAliases(nameKey, aliasesArray) {
+        try {
+            const db = await openAliasDB();
+            if (!db.objectStoreNames.contains(PERSON_ALIAS_DB_STORE)) return;
+            const tx = db.transaction(PERSON_ALIAS_DB_STORE, 'readwrite');
+            tx.objectStore(PERSON_ALIAS_DB_STORE).put(aliasesArray, nameKey);
+        } catch (_) {}
+    }
+
+    function cacheAnisongAliases(list) {
+        if (!Array.isArray(list)) return;
+        for (let i = 0; i < list.length; i++) {
+            const entry = list[i];
+            if (!entry || typeof entry !== 'object') continue;
+            if (Array.isArray(entry.names) && entry.names.length >= 2) {
+                linkAliasNames(entry.names, true);
+            }
+            if (Array.isArray(entry.members)) {
+                cacheAnisongAliases(entry.members);
+            }
+        }
+    }
+
+    function resolveCanonicalListName(listKey, rawGuess) {
+        if (!rawGuess) return '';
+        const trimmed = rawGuess.trim();
+        if (state.sets[listKey]?.has(trimmed)) return trimmed;
+        const gNorm = normalizeText(trimmed, false);
+        const gCompact = compactText(gNorm);
+        const gRom = compactText(romajiFold(gNorm));
+        if (!gCompact) return trimmed;
+
+        const list = state.lists[listKey] || [];
+        for (let i = 0; i < list.length; i++) {
+            const item = list[i];
+            if (
+                item.compact === gCompact ||
+                item.romajiCompact === gRom ||
+                (item.revCompact && item.revCompact === gCompact) ||
+                (item.romajiRevCompact && item.romajiRevCompact === gRom)
+            ) {
+                return item.raw;
+            }
+        }
+        return trimmed;
+    }
+
+    function cacheAnisongRowExact(r) {
+        if (!r || typeof r !== 'object') return;
+        const aPrimary = new Set();
+        const aMembers = new Set();
+        const cPrimary = new Set();
+        const cMembers = new Set();
+
+        collectAnisongPersonNames(r.artists, r.songArtist, aPrimary, aMembers);
+        collectAnisongPersonNames(r.composers, r.songComposer, cPrimary, cMembers);
+        cacheAnisongAliases(r.artists);
+        cacheAnisongAliases(r.composers);
+
+        const record = {
+            a: Array.from(aPrimary),
+            am: Array.from(aMembers),
+            c: Array.from(cPrimary),
+            cm: Array.from(cMembers)
+        };
+
+        if (r.annSongId != null) {
+            state.songAliasCache.set('ann:' + r.annSongId, record);
+        }
+        const s = compactText(normalizeText(r.songName || '', false));
+        const a = compactText(normalizeText(r.songArtist || '', false));
+        if (s) {
+            state.songAliasCache.set(`sa:${s}|${a}`, record);
+        }
+    }
+
+    async function prefetchGuessFromAnisong(role, guessStr) {
+        if ((!settings.allowGroupMembers && !settings.allowAliases) || !guessStr) return;
+        if (role !== 'artist' && role !== 'composer') return;
+        const listKey = role === 'composer' ? 'composers' : 'artists';
+        const canonical = resolveCanonicalListName(listKey, guessStr);
+        const key = role + ':' + compactText(normalizeText(canonical, false));
+        if (key.length < 4 || state.prefetchedGuesses.has(key)) return;
+
+        state.prefetchedGuesses.add(key);
+        const payload = {
+            and_logic: false,
+            ignore_duplicate: false,
+            opening_filter: true,
+            ending_filter: true,
+            insert_filter: true
+        };
+        if (role === 'composer') {
+            payload.composer_search_filter = {
+                search: canonical,
+                partial_match: false,
+                arrangement: false
+            };
+        } else {
+            payload.artist_search_filter = {
+                search: canonical,
+                partial_match: false,
+                group_granularity: 0,
+                max_other_artist: 99
+            };
+        }
+
+        const rows = await requestAnisongSearch(payload);
+        if (!Array.isArray(rows) || rows.length === 0) return;
+
+        // Cache per exact song (annSongId + songName|artist) so different lineups never mix
+        for (let i = 0; i < rows.length; i++) {
+            cacheAnisongRowExact(rows[i]);
+        }
+    }
+
     function getSongAliasKey(songInfo) {
         if (!songInfo) return '';
         if (songInfo.annSongId != null) return 'ann:' + songInfo.annSongId;
+        return getSongFallbackAliasKey(songInfo);
+    }
+
+    function getSongFallbackAliasKey(songInfo) {
+        if (!songInfo) return '';
         const s = compactText(normalizeText(songInfo.songName || '', false));
         const a = compactText(normalizeText(songInfo.artist || '', false));
         if (!s) return '';
         return `sa:${s}|${a}`;
+    }
+
+    function getCachedSongRecord(songInfo) {
+        if (!songInfo) return null;
+        const primaryKey = getSongAliasKey(songInfo);
+        if (primaryKey && state.songAliasCache.has(primaryKey)) {
+            return state.songAliasCache.get(primaryKey);
+        }
+        const fallbackKey = getSongFallbackAliasKey(songInfo);
+        if (fallbackKey && state.songAliasCache.has(fallbackKey)) {
+            return state.songAliasCache.get(fallbackKey);
+        }
+        return null;
     }
 
     function extractNestedMemberNames(members, outSet) {
@@ -887,8 +1235,8 @@
                 const r = matched[i];
                 collectAnisongPersonNames(r.artists, songInfo.artist, aPrimary, aMembers);
                 collectAnisongPersonNames(r.composers, songInfo.composer || songInfo.composerInfo?.name, cPrimary, cMembers);
-                cacheAnisongGroups(r.artists);
-                cacheAnisongGroups(r.composers);
+                cacheAnisongAliases(r.artists);
+                cacheAnisongAliases(r.composers);
             }
 
             if (rows !== null) {
@@ -1090,11 +1438,48 @@
         }
 
         search(query) {
-            const qNorm = normalizeText(query);
-            if (!qNorm) {
+            const qRawCompact = rawCompactText(query);
+            if (!qRawCompact) {
                 this.close();
                 return;
             }
+            const qSymbolCompact = symbolCompactText(query);
+            const qNorm = normalizeText(query);
+            const list = state.lists[this.listKey];
+            const startsBucket = [];
+            const includesBucket = [];
+            const extraBucket = [];
+
+            // Symbol-only query (e.g. "$", "$ • ¥ • €", "???", "♡")
+            if (!qNorm) {
+                const rawTokens = query.trim().split(/\s+/).filter(Boolean);
+                this.lastTokens = rawTokens;
+                this.lastRomajiTokens = [];
+                this.lastCompact = '';
+
+                for (let i = 0; i < list.length; i++) {
+                    const item = list[i];
+                    const idx = item.rawCompact.indexOf(qRawCompact);
+                    if (idx === 0) {
+                        startsBucket.push(item);
+                        if (startsBucket.length >= DROPDOWN_LIMIT) break;
+                        continue;
+                    }
+                    if (idx > 0) {
+                        if (includesBucket.length < DROPDOWN_LIMIT) includesBucket.push(item);
+                        continue;
+                    }
+                    if (extraBucket.length < DROPDOWN_LIMIT && qSymbolCompact && item.symbolCompact.includes(qSymbolCompact)) {
+                        extraBucket.push(item);
+                    }
+                }
+
+                this.matches = startsBucket.concat(includesBucket, extraBucket).slice(0, DROPDOWN_LIMIT);
+                this.activeIndex = -1;
+                this.render();
+                return;
+            }
+
             const qCompact = compactText(qNorm);
             const qRomajiNorm = romajiFold(qNorm);
             const qRomajiCompact = compactText(qRomajiNorm);
@@ -1103,11 +1488,6 @@
             this.lastTokens = qNorm.split(' ').filter(Boolean);
             this.lastRomajiTokens = qRomajiTokens;
             this.lastCompact = qRomajiCompact;
-
-            const list = state.lists[this.listKey];
-            const startsBucket = [];
-            const includesBucket = [];
-            const extraBucket = [];
 
             for (let i = 0; i < list.length; i++) {
                 const item = list[i];
@@ -1136,6 +1516,8 @@
                     if (item.romajiRevCompact && item.romajiRevCompact.includes(qRomajiCompact)) {
                         extraBucket.push(item);
                     } else if (item.altCompact && item.altCompact.includes(qCompact)) {
+                        extraBucket.push(item);
+                    } else if (item.rawCompact.includes(qRawCompact)) {
                         extraBucket.push(item);
                     } else if (qRomajiTokens.length > 1) {
                         let allFound = true;
@@ -1387,10 +1769,6 @@
                 pointer-events: none;
                 z-index: 2;
             }
-            /* Prevent premature red flash (including custom Stylus themes) while checking AnisongDB */
-            .sac-cloned-answer.sac-pending {
-                box-shadow: none !important;
-            }
 
             /* In-page Settings Modal */
             #sac-modal-backdrop {
@@ -1524,7 +1902,7 @@
                         </select>
                     </div>
                     <div class="sac-setting-hint">
-                        <strong>AKA Aliases &amp; Band Members</strong> cache locally in IndexedDB so repeat bands match in 0ms. <strong>Coop Shared Answers</strong> applies only to active teammates using this script.
+                        <strong>AKA Aliases &amp; Band Members</strong> read directly from AMQ's reveal maps in 0ms and cache locally in IndexedDB. <strong>Coop Shared Answers</strong> applies only to active teammates using this script.
                     </div>
                 </div>
             </div>
@@ -1725,12 +2103,25 @@
             composer: new FastDropdown(ui.containers.composer, ui.inputs.composer, 'composers', (val) => submitAnswer('composer', val))
         };
 
+        const prefetchTimers = {};
         for (const key of ['song', 'artist', 'composer']) {
             ui.inputs[key].addEventListener('input', () => {
                 if (!state.guessingPhase || isSpectating()) return;
-                state.submitted[key] = ui.inputs[key].value.trim();
+                const val = ui.inputs[key].value.trim();
+                state.submitted[key] = val;
                 ui.containers[key].classList.remove('sac-locked');
                 state.locked[key] = false;
+
+                if ((key === 'artist' || key === 'composer') && val.length >= 2) {
+                    clearTimeout(prefetchTimers[key]);
+                    prefetchTimers[key] = setTimeout(() => {
+                        const cur = ui.inputs[key].value.trim();
+                        const setKey = key === 'artist' ? 'artists' : 'composers';
+                        if (cur && state.sets[setKey].has(cur)) {
+                            prefetchGuessFromAnisong(key, cur);
+                        }
+                    }, 350);
+                }
             });
         }
 
@@ -1819,7 +2210,7 @@
                 const clone = nativeBox.cloneNode(true);
                 clone.removeAttribute('id');
                 clone.classList.add('sac-cloned-answer', 'hide');
-                clone.classList.remove('rightAnswer', 'wrongAnswer', 'sac-pending');
+                clone.classList.remove('rightAnswer', 'wrongAnswer');
                 clone.removeAttribute('style');
 
                 clone.querySelectorAll('.qpAvatarAnswerNumber, .qpAvatarAnswerCorner, .qpAvatarScoreNumber').forEach(n => n.remove());
@@ -1862,19 +2253,16 @@
 
         if (!allowed || (!trimmed && !showIfBlank)) {
             box.el.classList.add('hide');
-            box.el.classList.remove('sac-pending');
             return;
         }
 
-        box.el.classList.remove('hide', 'rightAnswer', 'wrongAnswer', 'sac-pending');
+        box.el.classList.remove('hide', 'rightAnswer', 'wrongAnswer');
         if (box.textEl) {
             box.textEl.classList.remove('rightAnswer', 'wrongAnswer');
             box.textEl.textContent = trimmed || '...';
         }
 
-        if (trimmed && correct === 'pending') {
-            box.el.classList.add('sac-pending');
-        } else if (trimmed && (correct === true || correct === false)) {
+        if (trimmed && (correct === true || correct === false)) {
             const cls = correct ? 'rightAnswer' : 'wrongAnswer';
             if (state.nativeResultTarget === 'container' || state.nativeResultTarget === 'both') {
                 box.el.classList.add(cls);
@@ -1897,7 +2285,7 @@
             ['song', 'artist', 'composer'].forEach(role => {
                 const b = entry.boxes[role];
                 b.el.classList.add('hide');
-                b.el.classList.remove('rightAnswer', 'wrongAnswer', 'sac-pending');
+                b.el.classList.remove('rightAnswer', 'wrongAnswer');
                 if (b.textEl) {
                     b.textEl.textContent = '';
                     b.textEl.classList.remove('rightAnswer', 'wrongAnswer');
@@ -2042,6 +2430,11 @@
         const myName = canonicalPlayerName(W.selfName || 'You');
         markScriptUser(myName);
         setAvatarBox(myName, key, val, undefined, false);
+
+        // Prefetch artist/composer groups & aliases during the guessing phase so reveal grading is 0ms
+        if ((key === 'artist' || key === 'composer') && val) {
+            prefetchGuessFromAnisong(key, val);
+        }
 
         const fieldChar = key[0];
         const inCoop = isTeamOrCoopMode();
@@ -2225,42 +2618,50 @@
 
     const COLLAB_SPLIT_RE = /\s*(?:&|×|•|·|、|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bvs\.?\b|,)\s*/i;
 
+    function addAliasesForName(name, outSet) {
+        if (!name || typeof name !== 'string') return;
+        const key = compactText(normalizeText(name, false));
+        if (key && state.aliasesByName.has(key)) {
+            state.aliasesByName.get(key).forEach(a => outSet.add(a));
+        }
+    }
+
     function addGroupMembersForName(name, outSet) {
         if (!name || typeof name !== 'string') return;
         const key = compactText(normalizeText(name, false));
-        if (key) {
-            if (state.groupMembersByName.has(key)) {
-                state.groupMembersByName.get(key).forEach(m => outSet.add(m));
-            }
-            if (state.persistedGroupMembers.has(key)) {
-                state.persistedGroupMembers.get(key).forEach(m => outSet.add(m));
-            }
+        if (key && state.groupMembersByName.has(key)) {
+            state.groupMembersByName.get(key).forEach(m => {
+                outSet.add(m);
+                if (settings.allowAliases) addAliasesForName(m, outSet);
+            });
         }
         if (COLLAB_SPLIT_RE.test(name)) {
             const parts = name.split(COLLAB_SPLIT_RE);
             for (let i = 0; i < parts.length; i++) {
                 const p = parts[i].trim();
-                if (compactText(normalizeText(p, false)).length >= 2) {
+                const pKey = compactText(normalizeText(p, false));
+                if (pKey.length >= 2) {
                     outSet.add(p);
-                    const pKey = compactText(normalizeText(p, false));
-                    if (pKey && state.persistedGroupMembers.has(pKey)) {
-                        state.persistedGroupMembers.get(pKey).forEach(m => outSet.add(m));
+                    if (settings.allowAliases) addAliasesForName(p, outSet);
+                    if (state.groupMembersByName.has(pKey)) {
+                        state.groupMembersByName.get(pKey).forEach(m => outSet.add(m));
                     }
                 }
             }
         }
     }
 
-    function collectPeopleFromInfo(info, outSet, allowMembers) {
+    function collectPeopleFromInfo(info, outSet, allowMembers, allowAliases) {
         if (!info) return;
         if (Array.isArray(info)) {
-            info.forEach(item => collectPeopleFromInfo(item, outSet, allowMembers));
+            info.forEach(item => collectPeopleFromInfo(item, outSet, allowMembers, allowAliases));
             return;
         }
         if (typeof info === 'string') {
             const t = info.trim();
             if (t) {
                 outSet.add(t);
+                if (allowAliases) addAliasesForName(t, outSet);
                 if (allowMembers) addGroupMembersForName(t, outSet);
             }
             return;
@@ -2270,37 +2671,69 @@
         if (typeof info.name === 'string' && info.name.trim()) {
             const t = info.name.trim();
             outSet.add(t);
+            if (allowAliases) addAliasesForName(t, outSet);
             if (allowMembers) addGroupMembersForName(t, outSet);
         }
-        if (Array.isArray(info.names)) {
-            info.names.forEach(n => collectPeopleFromInfo(n, outSet, allowMembers));
+        if (allowAliases) {
+            for (const f of ['names', 'otherNames', 'aliases']) {
+                if (Array.isArray(info[f])) {
+                    info[f].forEach(n => collectPeopleFromInfo(n, outSet, allowMembers, allowAliases));
+                }
+            }
         }
-        if (info.artistId != null && state.artistById.has(String(info.artistId))) {
-            outSet.add(state.artistById.get(String(info.artistId)));
+        if (info.artistId != null) {
+            const aid = String(info.artistId);
+            if (state.artistById.has(aid)) outSet.add(state.artistById.get(aid));
+            if (allowAliases && state.artistAliasesById.has(aid)) {
+                state.artistAliasesById.get(aid).forEach(a => outSet.add(a));
+            }
+        }
+        if (info.groupId != null) {
+            const gid = String(info.groupId);
+            if (state.groupById.has(gid)) outSet.add(state.groupById.get(gid));
+            if (allowAliases && state.groupAliasesById.has(gid)) {
+                state.groupAliasesById.get(gid).forEach(a => outSet.add(a));
+            }
+            if (allowMembers) {
+                const lineUpKey = info.lineUpId != null ? `${gid}:${info.lineUpId}` : null;
+                if (lineUpKey && state.groupLineUpsById.has(lineUpKey)) {
+                    state.groupLineUpsById.get(lineUpKey).forEach(m => {
+                        outSet.add(m);
+                        if (allowAliases) addAliasesForName(m, outSet);
+                    });
+                } else {
+                    getExpandedGroupMembers(gid).forEach(m => {
+                        outSet.add(m);
+                        if (allowAliases) addAliasesForName(m, outSet);
+                    });
+                }
+            }
         }
         if (allowMembers) {
-            if (info.groupId != null) {
-                getExpandedGroupMembers(info.groupId).forEach(m => outSet.add(m));
-            }
             if (info.id != null && state.groupMembersById.has(String(info.id))) {
-                getExpandedGroupMembers(info.id).forEach(m => outSet.add(m));
+                getExpandedGroupMembers(info.id).forEach(m => {
+                    outSet.add(m);
+                    if (allowAliases) addAliasesForName(m, outSet);
+                });
             }
-            if (info.members) collectPeopleFromInfo(info.members, outSet, true);
-            if (info.artists) collectPeopleFromInfo(info.artists, outSet, true);
-            if (info.lineUp) collectPeopleFromInfo(info.lineUp, outSet, true);
-            if (info.groups) collectPeopleFromInfo(info.groups, outSet, true);
+            if (info.members) collectPeopleFromInfo(info.members, outSet, true, allowAliases);
+            if (info.artists) collectPeopleFromInfo(info.artists, outSet, true, allowAliases);
+            if (info.lineUp) collectPeopleFromInfo(info.lineUp, outSet, true, allowAliases);
+            if (info.lineUps) collectPeopleFromInfo(info.lineUps, outSet, true, allowAliases);
+            if (info.groups) collectPeopleFromInfo(info.groups, outSet, true, allowAliases);
         }
     }
 
     function extractArtists(songInfo) {
         const out = new Set();
         const allowMembers = settings.allowGroupMembers;
-        if (songInfo.artist) collectPeopleFromInfo(songInfo.artist, out, allowMembers);
-        if (songInfo.artistInfo) collectPeopleFromInfo(songInfo.artistInfo, out, allowMembers);
+        const allowAliases = settings.allowAliases;
+        if (songInfo.artist) collectPeopleFromInfo(songInfo.artist, out, allowMembers, allowAliases);
+        if (songInfo.artistInfo) collectPeopleFromInfo(songInfo.artistInfo, out, allowMembers, allowAliases);
 
-        const cached = state.songAliasCache.get(getSongAliasKey(songInfo));
+        const cached = getCachedSongRecord(songInfo);
         if (cached) {
-            if (settings.allowAliases && Array.isArray(cached.a)) cached.a.forEach(n => out.add(n));
+            if (allowAliases && Array.isArray(cached.a)) cached.a.forEach(n => out.add(n));
             if (allowMembers && Array.isArray(cached.am)) cached.am.forEach(n => out.add(n));
         }
         return Array.from(out);
@@ -2309,12 +2742,13 @@
     function extractComposers(songInfo) {
         const out = new Set();
         const allowMembers = settings.allowGroupMembers;
-        if (songInfo.composer) collectPeopleFromInfo(songInfo.composer, out, allowMembers);
-        if (songInfo.composerInfo) collectPeopleFromInfo(songInfo.composerInfo, out, allowMembers);
+        const allowAliases = settings.allowAliases;
+        if (songInfo.composer) collectPeopleFromInfo(songInfo.composer, out, allowMembers, allowAliases);
+        if (songInfo.composerInfo) collectPeopleFromInfo(songInfo.composerInfo, out, allowMembers, allowAliases);
 
-        const cached = state.songAliasCache.get(getSongAliasKey(songInfo));
+        const cached = getCachedSongRecord(songInfo);
         if (cached) {
-            if (settings.allowAliases && Array.isArray(cached.c)) cached.c.forEach(n => out.add(n));
+            if (allowAliases && Array.isArray(cached.c)) cached.c.forEach(n => out.add(n));
             if (allowMembers && Array.isArray(cached.cm)) cached.cm.forEach(n => out.add(n));
         }
         return Array.from(out);
@@ -2327,9 +2761,22 @@
     }
 
     function isMatch(guess, validList, allowWordOrder = false) {
+        const gRaw = rawCompactText(guess);
+        if (!gRaw) return false;
+
         const gNorm = normalizeText(guess, false);
         const g1 = compactText(gNorm);
-        if (!g1) return false;
+
+        // Symbol-only guess/title (e.g. "$ • ¥ • €", "???", "♡")
+        if (!g1) {
+            const gSym = symbolCompactText(guess);
+            return validList.some(v => {
+                const vRaw = rawCompactText(v);
+                if (!vRaw) return false;
+                if (vRaw === gRaw) return true;
+                return !compactText(normalizeText(v, false)) && symbolCompactText(v) === gSym;
+            });
+        }
 
         const g2 = compactText(normalizeText(guess, true));
         const gRomNorm = romajiFold(gNorm);
@@ -2337,6 +2784,8 @@
         const gWordKey = allowWordOrder ? sortedWordKey(gRomNorm) : '';
 
         return validList.some(v => {
+            if (rawCompactText(v) === gRaw) return true;
+
             const vNorm = normalizeText(v, false);
             const v1 = compactText(vNorm);
             if (v1 === g1 || v1 === g2) return true;
@@ -2364,14 +2813,16 @@
 
         const coopShareActive = settings.coopSharedAnswers && isTeamOrCoopMode();
         const songKey = getSongAliasKey(songInfo);
+        const cachedSong = getCachedSongRecord(songInfo);
+        if (cachedSong && songKey) persistSongAliases(songKey, cachedSong);
         const canLookupRemote = Boolean(
             allowRemoteAliasLookup &&
             (settings.allowAliases || settings.allowGroupMembers) &&
             songKey &&
-            !state.songAliasCache.has(songKey)
+            !cachedSong
         );
 
-        // 1. Grade each confirmed active script user's own answers
+        // 1. Grade each confirmed active script user's own answers immediately (0ms)
         const individual = new Map();
         const teamWinners = new Map();
         let hasUnmatchedPersonGuess = false;
@@ -2407,12 +2858,6 @@
             }
         });
 
-        // Hold off red glow on Artist/Composer while remote AnisongDB lookup resolves (prevents red->green flash)
-        const deferWrongPerson = Boolean(
-            (canLookupRemote && hasUnmatchedPersonGuess) ||
-            (songKey && state.aliasPending.has(songKey))
-        );
-
         // 2. Render ONLY for players confirmed to have the script
         const targets = new Set(individual.keys());
         if (coopShareActive && teamWinners.size > 0) {
@@ -2425,7 +2870,7 @@
             });
         }
 
-        // 3. Apply final avatar boxes
+        // 3. Apply final avatar boxes immediately (0ms delay, no pending blank state)
         targets.forEach((playerName) => {
             const ind = individual.get(playerName) || {
                 ans: { sv: '', av: '', cv: '', hasComposer: false },
@@ -2441,13 +2886,11 @@
             const finalSongOk = ind.sOk === true ? true : (teamWin?.song ? true : ind.sOk);
 
             const finalArtistText = ind.aOk === true ? ind.ans.av : (teamWin?.artist || ind.ans.av);
-            let finalArtistOk = ind.aOk === true ? true : (teamWin?.artist ? true : ind.aOk);
-            if (deferWrongPerson && finalArtistOk === false) finalArtistOk = 'pending';
+            const finalArtistOk = ind.aOk === true ? true : (teamWin?.artist ? true : ind.aOk);
 
             const showComp = ind.showComposer || Boolean(teamWin?.showComposer);
             const finalCompText = ind.cOk === true ? ind.ans.cv : (teamWin?.composer || ind.ans.cv);
-            let finalCompOk = ind.cOk === true ? true : (teamWin?.composer ? true : ind.cOk);
-            if (deferWrongPerson && finalCompOk === false) finalCompOk = 'pending';
+            const finalCompOk = ind.cOk === true ? true : (teamWin?.composer ? true : ind.cOk);
 
             setAvatarBox(playerName, 'song', finalSongText, finalSongOk, true);
             setAvatarBox(playerName, 'artist', finalArtistText, finalArtistOk, true);
@@ -2456,7 +2899,7 @@
             }
         });
 
-        // 4. Lazy, non-blocking AKA / band-member lookup ONLY when an artist/composer guess didn't match locally
+        // 4. Optional background fallback lookup ONLY if still unmatched locally
         if (canLookupRemote && hasUnmatchedPersonGuess) {
             fetchSongAliasesIfNeeded(songInfo, state.roundId);
         }
@@ -2599,6 +3042,9 @@
                         state.submitted[key] = typed;
                         state.locked[key] = true;
                         ui.containers[key].classList.add('sac-locked');
+                        if (key === 'artist' || key === 'composer') {
+                            prefetchGuessFromAnisong(key, typed);
+                        }
                         if (settings.syncMode === 'chat') {
                             const ts = Date.now().toString(16).toUpperCase();
                             sendLegacyChat(`h${key[0]}${makeSAHash(typed, myName, ts)}${ts}`, false);
@@ -2618,6 +3064,13 @@
             state.guessingPhase = false;
             state.lastSongInfo = data.songInfo;
             syncInputDisabledState();
+
+            // Ingest AMQ's own artistMap & groupMap from the reveal payload immediately (0ms)
+            ingestArtistAndGroupMaps(
+                data.artistMap || data.songInfo.artistMap,
+                data.groupMap || data.songInfo.groupMap,
+                true
+            );
 
             const info = data.songInfo;
             if (info.songName) addEntry('songs', info.songName);
