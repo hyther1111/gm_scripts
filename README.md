@@ -15,6 +15,9 @@ Adds custom emote support and quality-of-life enhancements for AMQ chat.
 ### [amq-sac-mode.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-sac-mode.user.js)
 Adds a native-styled Song, Artist, and Composer (SAC) mode with in-page settings, AnisongDB integration, and Co-op teammate answer sharing—including silent sync to avoid cluttering game chat.
 
+### [amq-show-vca.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-show-vca.user.js)
+Displays Vocalist (green), Composer (red), and Arranger (light blue) simultaneously in the Song Info panel without switching tabs, while preserving AMQ's native Artist and Group popups.
+
 ### [amq-spaceless-autocomplete.user.js](https://raw.githubusercontent.com/hyther1111/gm_scripts/main/amq-spaceless-autocomplete.user.js)
 Enables space-free, continuous-letter matching in the answer autocomplete dropdown so you can search and select anime titles without typing spaces.
 
