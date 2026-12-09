@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AMQ Show All VCA
 // @namespace    https://github.com/hyther1111/gm_scripts
-// @version      1.0.0
+// @version      1.0.2
 // @description  Displays Vocalist (green), Composer (red), and Arranger (light blue) at once using AMQ's native artist element and popup.
 // @author       Hyther
 // @match        https://animemusicquiz.com/*
@@ -35,26 +35,37 @@
             .vca-tabs-hidden {
                 display: none !important;
             }
+            .vca-tight-top {
+                margin-top: 0 !important;
+                padding-top: 0 !important;
+                min-height: 0 !important;
+            }
+            .vca-tight-bottom {
+                margin-bottom: 0 !important;
+                padding-bottom: 0 !important;
+                min-height: 0 !important;
+            }
             #amqVcaAllWrapper {
-                margin: 4px 0;
+                margin: 5px 0 4px 0;
                 text-align: center;
                 --vca-font-size: inherit;
-                --vca-font-weight: 700;
                 --vca-font-family: inherit;
                 --vca-line-height: 1.28;
                 --vca-label-font-size: 18px;
-                --vca-label-font-weight: 700;
                 --vca-label-font-family: inherit;
                 --vca-label-line-height: 1.2;
                 --vca-label-text-shadow: none;
             }
             .vca-row {
-                margin: 6px 0;
+                margin: 5px 0;
+            }
+            .vca-row:first-child {
+                margin-top: 0;
             }
             .vca-label {
                 display: block;
                 font-size: var(--vca-label-font-size);
-                font-weight: var(--vca-label-font-weight);
+                font-weight: 700 !important;
                 font-family: var(--vca-label-font-family);
                 line-height: var(--vca-label-line-height);
                 text-shadow: var(--vca-label-text-shadow);
@@ -72,7 +83,7 @@
                 margin: 0;
                 padding: 0;
                 font-size: var(--vca-font-size);
-                font-weight: var(--vca-font-weight);
+                font-weight: 400 !important;
                 font-family: var(--vca-font-family);
                 line-height: var(--vca-line-height);
                 word-wrap: break-word;
@@ -87,14 +98,22 @@
                 margin: 0 !important;
                 padding: 0 !important;
                 font-size: var(--vca-font-size);
-                font-weight: var(--vca-font-weight);
+                font-weight: 400 !important;
                 font-family: var(--vca-font-family);
                 line-height: var(--vca-line-height);
                 word-wrap: break-word;
             }
+            #amqVcaAllWrapper #qpSongArtist > span,
+            #amqVcaAllWrapper #qpSongArtist > a,
+            #amqVcaAllWrapper #qpSongArtist > p,
+            #amqVcaAllWrapper #qpSongArtist > b,
+            #amqVcaAllWrapper #qpSongArtist > strong,
+            #amqVcaAllWrapper #qpSongArtist .clickAble {
+                font-weight: 400 !important;
+            }
             .vca-placeholder.vca-empty {
                 color: #888 !important;
-                font-weight: 400;
+                font-weight: 400 !important;
                 cursor: default;
             }
 
@@ -182,26 +201,143 @@
         return found;
     }
 
-    function findNativeSectionHeader() {
-        const songNameEl = document.getElementById("qpSongName");
-        if (songNameEl && songNameEl.previousElementSibling) {
-            const prev = songNameEl.previousElementSibling;
-            if (/^song name$/i.test((prev.textContent || "").trim())) return prev;
+    function hasVisibleContentOutsideHidden(el) {
+        for (const node of el.childNodes) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                if (node.textContent.replace(/\u00a0/g, " ").trim().length > 0) return true;
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+                if (node.classList.contains("vca-tabs-hidden")) continue;
+                if (node.tagName === "BR") continue;
+                if (hasVisibleContentOutsideHidden(node)) return true;
+            }
         }
+        return false;
+    }
 
-        const container = document.getElementById("qpSongInfoContainer");
-        if (!container) return null;
+    function isElementVisiblyEmpty(el) {
+        if (!el || el.classList.contains("vca-tabs-hidden")) return true;
+        if (el.tagName === "BR") return true;
+        if (!hasVisibleContentOutsideHidden(el)) return true;
+        if ((el.innerText || "").replace(/\u00a0/g, " ").trim().length > 0) return false;
+        const media = el.querySelectorAll("img, svg, canvas, video, input, button");
+        for (const m of media) {
+            if (isElementVisible(m)) return false;
+        }
+        return true;
+    }
 
-        for (const el of container.querySelectorAll("h1, h2, h3, h4, h5, h6, p, div, span")) {
-            if (el === vcaWrapperEl || vcaWrapperEl?.contains(el)) continue;
-            const text = (el.textContent || "").trim();
-            if (!/^(song name|type)$/i.test(text)) continue;
-            const hasSameTextChild = Array.from(el.children).some(
-                (c) => (c.textContent || "").trim().toLowerCase() === text.toLowerCase()
-            );
-            if (!hasSameTextChild) return el;
+    function findLowestCommonAncestor(a, b) {
+        const ancestors = new Set();
+        let cur = a;
+        while (cur) {
+            ancestors.add(cur);
+            cur = cur.parentElement;
+        }
+        cur = b;
+        while (cur) {
+            if (ancestors.has(cur)) return cur;
+            cur = cur.parentElement;
         }
         return null;
+    }
+
+    function getChildUnderAncestor(node, ancestor) {
+        let cur = node;
+        while (cur && cur.parentElement !== ancestor) {
+            cur = cur.parentElement;
+        }
+        return cur;
+    }
+
+    function tightenGapBeforeVCA() {
+        const songNameEl = document.getElementById("qpSongName");
+        if (!songNameEl || !vcaWrapperEl) return;
+        if (!isElementVisible(songNameEl) || !isElementVisible(vcaWrapperEl)) return;
+
+        const lca = findLowestCommonAncestor(songNameEl, vcaWrapperEl);
+        if (!lca) return;
+
+        // Strip bottom spacing on #qpSongName and its wrappers up to LCA, and hide empty trailing siblings
+        let cur = songNameEl;
+        while (cur && cur !== lca) {
+            cur.classList.add("vca-tight-bottom");
+            if (cur.parentElement && cur.parentElement !== lca) {
+                let sib = cur.nextElementSibling;
+                while (sib) {
+                    if (isElementVisiblyEmpty(sib)) sib.classList.add("vca-tabs-hidden");
+                    else break;
+                    sib = sib.nextElementSibling;
+                }
+            }
+            cur = cur.parentElement;
+        }
+
+        // Strip top spacing on #amqVcaAllWrapper's wrappers up to LCA, and hide empty leading siblings
+        cur = vcaWrapperEl;
+        while (cur && cur !== lca) {
+            if (cur !== vcaWrapperEl) {
+                cur.classList.add("vca-tight-top");
+            }
+            if (cur.parentElement && cur.parentElement !== lca) {
+                let sib = cur.previousElementSibling;
+                while (sib) {
+                    if (isElementVisiblyEmpty(sib)) sib.classList.add("vca-tabs-hidden");
+                    else break;
+                    sib = sib.previousElementSibling;
+                }
+            }
+            cur = cur.parentElement;
+        }
+
+        // Collapse any empty elements sitting directly between Song Name's branch and VCA's branch in LCA
+        const nameBranch = getChildUnderAncestor(songNameEl, lca);
+        const vcaBranch = getChildUnderAncestor(vcaWrapperEl, lca);
+        if (nameBranch && vcaBranch && nameBranch !== vcaBranch) {
+            let between = nameBranch.nextElementSibling;
+            while (between && between !== vcaBranch) {
+                if (isElementVisiblyEmpty(between)) {
+                    between.classList.add("vca-tabs-hidden");
+                }
+                between = between.nextElementSibling;
+            }
+        }
+    }
+
+    function findNativeSectionHeader() {
+        const songNameEl = document.getElementById("qpSongName");
+        let header = null;
+
+        if (songNameEl && songNameEl.previousElementSibling) {
+            const prev = songNameEl.previousElementSibling;
+            if (/^song name$/i.test((prev.textContent || "").trim())) header = prev;
+        }
+
+        if (!header) {
+            const container = document.getElementById("qpSongInfoContainer");
+            if (container) {
+                for (const el of container.querySelectorAll("h1, h2, h3, h4, h5, h6, p, div, span, b, strong")) {
+                    if (el === vcaWrapperEl || vcaWrapperEl?.contains(el)) continue;
+                    const text = (el.textContent || "").trim();
+                    if (!/^(song name|type)$/i.test(text)) continue;
+                    const hasSameTextChild = Array.from(el.children).some(
+                        (c) => (c.textContent || "").trim().toLowerCase() === text.toLowerCase()
+                    );
+                    if (!hasSameTextChild) {
+                        header = el;
+                        break;
+                    }
+                }
+            }
+        }
+
+        while (
+            header &&
+            header.children.length === 1 &&
+            (header.children[0].textContent || "").trim().toLowerCase() === (header.textContent || "").trim().toLowerCase()
+        ) {
+            header = header.children[0];
+        }
+        return header;
     }
 
     function locateNativeElements() {
@@ -213,6 +349,7 @@
         const parent = songArtistEl.parentElement;
         if (parent && parent !== songInfoContainer && (!songNameEl || !parent.contains(songNameEl))) {
             origContainerEl = parent;
+            origContainerEl.classList.add("vca-tight-top");
         } else {
             origContainerEl = songInfoContainer;
         }
@@ -223,21 +360,27 @@
         }
 
         const tabEls = [nativeTabs.v, nativeTabs.c, nativeTabs.a].filter(Boolean);
-        if (tabEls.length > 0) {
-            const tabParent = tabEls[0].parentElement;
-            const sharedTabBar =
-                tabParent &&
-                tabParent !== origContainerEl &&
-                tabParent !== songInfoContainer &&
-                !tabParent.contains(songArtistEl) &&
-                tabEls.every((t) => t.parentElement === tabParent);
+        tabEls.forEach((t) => t.classList.add("vca-tabs-hidden"));
 
-            if (sharedTabBar) {
-                tabParent.classList.add("vca-tabs-hidden");
-            } else {
-                tabEls.forEach((t) => t.classList.add("vca-tabs-hidden"));
+        tabEls.forEach((t) => {
+            let p = t.parentElement;
+            while (
+                p &&
+                p !== origContainerEl &&
+                p !== songInfoContainer &&
+                !p.contains(songArtistEl) &&
+                (!songNameEl || !p.contains(songNameEl)) &&
+                (!vcaWrapperEl || !p.contains(vcaWrapperEl))
+            ) {
+                if (!hasVisibleContentOutsideHidden(p)) {
+                    p.classList.add("vca-tabs-hidden");
+                    p = p.parentElement;
+                } else {
+                    break;
+                }
             }
-        }
+        });
+
         return true;
     }
 
@@ -248,7 +391,6 @@
             const sample = songArtistEl.querySelector(".clickAble, a, span") || songArtistEl;
             const st = window.getComputedStyle(sample);
             if (st.fontSize) vcaWrapperEl.style.setProperty("--vca-font-size", st.fontSize);
-            if (st.fontWeight) vcaWrapperEl.style.setProperty("--vca-font-weight", st.fontWeight);
             if (st.fontFamily) vcaWrapperEl.style.setProperty("--vca-font-family", st.fontFamily);
             if (st.lineHeight && st.lineHeight !== "normal") {
                 vcaWrapperEl.style.setProperty("--vca-line-height", st.lineHeight);
@@ -259,7 +401,6 @@
         if (headerEl) {
             const hst = window.getComputedStyle(headerEl);
             if (hst.fontSize) vcaWrapperEl.style.setProperty("--vca-label-font-size", hst.fontSize);
-            if (hst.fontWeight) vcaWrapperEl.style.setProperty("--vca-label-font-weight", hst.fontWeight);
             if (hst.fontFamily) vcaWrapperEl.style.setProperty("--vca-label-font-family", hst.fontFamily);
             if (hst.lineHeight && hst.lineHeight !== "normal") {
                 vcaWrapperEl.style.setProperty("--vca-label-line-height", hst.lineHeight);
@@ -444,6 +585,7 @@
         songArtistEl.insertAdjacentElement("beforebegin", vcaWrapperEl);
         setActiveSlot("v");
         syncTypographyFromNative();
+        tightenGapBeforeVCA();
         return true;
     }
 
@@ -493,6 +635,7 @@
 
             setActiveSlot(initialRole);
             syncTypographyFromNative();
+            tightenGapBeforeVCA();
         }, 0);
     }
 
